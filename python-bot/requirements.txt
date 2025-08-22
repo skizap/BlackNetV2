@@ -1,0 +1,29 @@
+# BlackNET v2 Python Bot Client - Requirements
+# Educational botnet client for cybersecurity training
+
+# Core Dependencies
+aiohttp>=3.8.0              # Async HTTP client for API communication
+websockets>=10.0            # WebSocket support for real-time commands
+cryptography>=3.4.8         # Encryption and security protocols
+psutil>=5.9.0               # System and process utilities
+requests>=2.28.0            # HTTP requests for IP geolocation
+
+# Educational and Analysis Tools
+geoip2>=4.6.0              # Geographic IP location (optional)
+
+# Development and Testing
+pytest>=7.0.0              # Testing framework
+pytest-asyncio>=0.21.0     # Async testing support
+pytest-cov>=4.0.0          # Coverage reporting
+black>=22.0.0              # Code formatting
+flake8>=5.0.0              # Code linting
+mypy>=1.0.0                # Type checking
+
+# Documentation
+sphinx>=5.0.0              # Documentation generator
+sphinx-rtd-theme>=1.2.0    # Read the Docs theme
+
+# Optional Dependencies (for enhanced features)
+# scapy>=2.5.0             # Network packet manipulation (educational only)
+# matplotlib>=3.6.0        # Data visualization for educational content
+# pandas>=1.5.0            # Data analysis for educational purposes

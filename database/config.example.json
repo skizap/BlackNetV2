@@ -1,0 +1,46 @@
+{
+  "database": {
+    "host": "localhost",
+    "port": 5432,
+    "name": "blacknet",
+    "user": "blacknet_user",
+    "password": "change_this_password",
+    "ssl": true,
+    "ssl_ca": "/path/to/ca-cert.pem",
+    "ssl_cert": "/path/to/client-cert.pem",
+    "ssl_key": "/path/to/client-key.pem",
+    "max_connections": 20,
+    "idle_timeout": 30000,
+    "connection_timeout": 10000
+  },
+  "security": {
+    "encryption_key": "32_character_encryption_key_here",
+    "jwt_secret": "your_jwt_secret_key_here",
+    "password_min_length": 12,
+    "session_timeout_minutes": 1440,
+    "max_failed_login_attempts": 5,
+    "account_lockout_duration_minutes": 30
+  },
+  "monitoring": {
+    "enabled": true,
+    "metrics_interval_seconds": 60,
+    "alert_email_recipients": ["admin@blacknet.local"],
+    "smtp_server": "localhost",
+    "smtp_port": 587,
+    "smtp_username": "",
+    "smtp_password": ""
+  },
+  "maintenance": {
+    "auto_vacuum": true,
+    "vacuum_interval_hours": 24,
+    "audit_log_retention_days": 90,
+    "session_cleanup_interval_minutes": 60,
+    "backup_schedule": "0 2 * * *"
+  },
+  "performance": {
+    "query_timeout_ms": 30000,
+    "slow_query_threshold_ms": 1000,
+    "enable_query_logging": true,
+    "enable_index_monitoring": true
+  }
+}

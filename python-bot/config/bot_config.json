@@ -1,0 +1,62 @@
+{
+  "server_url": "https://localhost:8443",
+  "api_key": "educational-mode-only",
+  "educational_mode": true,
+  "heartbeat_interval": 30,
+  "max_resource_usage": {
+    "cpu_percent": 10.0,
+    "memory_percent": 5.0,
+    "disk_usage_mb": 100
+  },
+  "audit_log_path": "logs/audit.log",
+  "log_level": "INFO",
+  "timeout": 30,
+  "retry_attempts": 3,
+  "enable_encryption": true,
+  "safe_mode": true,
+  "geographic_restrictions": {
+    "enabled": true,
+    "restricted_countries": ["CN", "RU", "KP", "IR", "SY", "CU", "VE", "BY", "MM", "ZW"],
+    "allowed_countries": ["US", "CA", "GB", "DE", "FR", "AU", "JP", "KR"]
+  },
+  "command_restrictions": {
+    "max_execution_time": 10,
+    "max_output_size": 1024,
+    "allowed_file_paths": ["/tmp", "/var/tmp", "/home", "/Users", "/opt/educational"],
+    "blocked_commands": ["rm", "del", "format", "fdisk", "mkfs", "dd", "wget", "curl"]
+  },
+  "security": {
+    "ssl_verify": true,
+    "certificate_path": "config/certs/server.crt",
+    "private_key_path": "config/certs/client.key",
+    "ca_certificate_path": "config/certs/ca.crt",
+    "encryption_algorithm": "AES-256-GCM",
+    "key_rotation_interval": 3600
+  },
+  "monitoring": {
+    "enable_system_monitoring": true,
+    "enable_process_monitoring": true,
+    "enable_network_monitoring": true,
+    "metrics_interval": 60,
+    "alert_thresholds": {
+      "cpu_usage": 80.0,
+      "memory_usage": 85.0,
+      "disk_usage": 90.0,
+      "network_connections": 100
+    }
+  },
+  "educational_features": {
+    "enable_command_explanation": true,
+    "enable_safety_warnings": true,
+    "enable_audit_logging": true,
+    "enable_educational_content": true,
+    "max_commands_per_hour": 50,
+    "session_timeout": 3600
+  },
+  "debug": {
+    "enable_debug_mode": false,
+    "debug_log_path": "logs/debug.log",
+    "enable_performance_logging": false,
+    "enable_memory_profiling": false
+  }
+}

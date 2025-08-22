@@ -1,0 +1,629 @@
+name: BlackNET v2 CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+  release:
+    types: [ published ]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Deployment environment'
+        required: true
+        default: 'staging'
+        type: choice
+        options:
+        - staging
+        - production
+      deployment_type:
+        description: 'Deployment type'
+        required: true
+        default: 'rolling'
+        type: choice
+        options:
+        - rolling
+        - blue-green
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+  NODE_VERSION: '18'
+  PYTHON_VERSION: '3.11'
+
+jobs:
+  # Code Quality and Security Checks
+  code-quality:
+    name: Code Quality & Security
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+
+    - name: Setup Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+        cache: 'pip'
+
+    - name: Install dependencies
+      run: |
+        npm ci
+        pip install -r requirements.txt
+
+    - name: Run ESLint
+      run: npm run lint
+
+    - name: Run TypeScript check
+      run: npm run type-check
+
+    - name: Run unit tests
+      run: npm run test:unit
+
+    - name: Run integration tests
+      run: npm run test:integration
+
+    - name: Run security tests
+      run: |
+        npm run test:security
+        python tests/security/security_test_runner.py --target http://localhost:8000 --scan quick
+
+    - name: Run SAST (Static Application Security Testing)
+      uses: github/super-linter/slim@v5
+      env:
+        DEFAULT_BRANCH: main
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        VALIDATE_ALL_CODEBASE: false
+        VALIDATE_JAVASCRIPT_ES: true
+        VALIDATE_PYTHON: true
+        VALIDATE_DOCKERFILE: true
+        VALIDATE_YAML: true
+
+    - name: Upload test results
+      uses: actions/upload-artifact@v3
+      if: always()
+      with:
+        name: test-results
+        path: |
+          test-results/
+          coverage/
+          reports/
+
+  # Dependency Vulnerability Scanning
+  dependency-scan:
+    name: Dependency Vulnerability Scan
+    runs-on: ubuntu-latest
+    needs: code-quality
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+
+    - name: Install dependencies
+      run: npm ci
+
+    - name: Run npm audit
+      run: npm audit --audit-level=moderate
+
+    - name: Run OWASP Dependency Check
+      uses: dependency-check/Dependency-Check_Action@main
+      with:
+        project: 'BlackNET v2'
+        path: '.'
+        format: 'ALL'
+        args: >
+          --enableRetired
+          --enableExperimental
+          --nvdValidForHours 24
+
+    - name: Upload dependency check results
+      uses: actions/upload-artifact@v3
+      with:
+        name: dependency-check-report
+        path: reports/
+
+  # Container Security Scanning
+  container-security:
+    name: Container Security Scan
+    runs-on: ubuntu-latest
+    needs: dependency-scan
+    if: github.event_name == 'push'
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Build Docker images
+      run: |
+        docker build -t blacknet-api:test -f docker/Dockerfile.api .
+        docker build -t blacknet-frontend:test -f docker/Dockerfile.frontend .
+
+    - name: Run Trivy vulnerability scanner
+      uses: aquasecurity/trivy-action@master
+      with:
+        image-ref: 'blacknet-api:test'
+        format: 'sarif'
+        output: 'trivy-api-results.sarif'
+
+    - name: Run Trivy on frontend
+      uses: aquasecurity/trivy-action@master
+      with:
+        image-ref: 'blacknet-frontend:test'
+        format: 'sarif'
+        output: 'trivy-frontend-results.sarif'
+
+    - name: Upload Trivy scan results
+      uses: github/codeql-action/upload-sarif@v2
+      if: always()
+      with:
+        sarif_file: |
+          trivy-api-results.sarif
+          trivy-frontend-results.sarif
+
+  # Build and Push Docker Images
+  build-and-push:
+    name: Build and Push Images
+    runs-on: ubuntu-latest
+    needs: [code-quality, dependency-scan, container-security]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+
+    - name: Log in to Container Registry
+      uses: docker/login-action@v3
+      with:
+        registry: ${{ env.REGISTRY }}
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Extract metadata
+      id: meta
+      uses: docker/metadata-action@v5
+      with:
+        images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        tags: |
+          type=ref,event=branch
+          type=ref,event=pr
+          type=sha,prefix={{branch}}-
+          type=raw,value=latest,enable={{is_default_branch}}
+
+    - name: Build and push API image
+      uses: docker/build-push-action@v5
+      with:
+        context: .
+        file: docker/Dockerfile.api
+        push: true
+        tags: |
+          ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/api:${{ steps.meta.outputs.tags }}
+          ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/api:latest
+        labels: ${{ steps.meta.outputs.labels }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+        build-args: |
+          NODE_ENV=production
+          BUILD_ENV=${{ github.ref_name }}
+
+    - name: Build and push Frontend image
+      uses: docker/build-push-action@v5
+      with:
+        context: .
+        file: docker/Dockerfile.frontend
+        push: true
+        tags: |
+          ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/frontend:${{ steps.meta.outputs.tags }}
+          ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/frontend:latest
+        labels: ${{ steps.meta.outputs.labels }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+        build-args: |
+          NODE_ENV=production
+          BUILD_ENV=${{ github.ref_name }}
+
+  # Database Migration Testing
+  database-migration-test:
+    name: Database Migration Test
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_DB: blacknet_test
+          POSTGRES_USER: blacknet
+          POSTGRES_PASSWORD: test_password
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+
+    - name: Install dependencies
+      run: npm ci
+
+    - name: Run database migrations
+      run: npm run migrate
+      env:
+        DATABASE_URL: postgresql://blacknet:test_password@localhost:5432/blacknet_test
+
+    - name: Run database tests
+      run: npm run test:database
+      env:
+        DATABASE_URL: postgresql://blacknet:test_password@localhost:5432/blacknet_test
+
+  # Integration Testing
+  integration-test:
+    name: Integration Testing
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+
+    - name: Install dependencies
+      run: npm ci
+
+    - name: Start test environment
+      run: |
+        docker-compose -f docker-compose.test.yml up -d
+        sleep 60
+
+    - name: Run integration tests
+      run: npm run test:integration:full
+
+    - name: Generate test report
+      run: npm run test:report
+
+    - name: Upload test report
+      uses: actions/upload-artifact@v3
+      with:
+        name: integration-test-report
+        path: test-reports/
+
+    - name: Cleanup test environment
+      if: always()
+      run: docker-compose -f docker-compose.test.yml down -v
+
+  # Security Testing
+  security-test:
+    name: Security Testing
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+        cache: 'pip'
+
+    - name: Install security testing dependencies
+      run: |
+        pip install requests urllib3
+        pip install -r tests/security/requirements.txt
+
+    - name: Start test application
+      run: |
+        docker run -d --name blacknet-test \
+          -p 8000:8000 \
+          -e NODE_ENV=test \
+          ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/api:latest
+        sleep 30
+
+    - name: Run security tests
+      run: |
+        python tests/security/security_test_runner.py \
+          --target http://localhost:8000 \
+          --scan full \
+          --format json \
+          --output security_test_results.json
+
+    - name: Upload security test results
+      uses: actions/upload-artifact@v3
+      with:
+        name: security-test-results
+        path: security_test_results.json
+
+    - name: Check security test results
+      run: |
+        if [ -f security_test_results.json ]; then
+          critical_count=$(jq '.summary.severity_breakdown.critical // 0' security_test_results.json)
+          high_count=$(jq '.summary.severity_breakdown.high // 0' security_test_results.json)
+
+          if [ "$critical_count" -gt 0 ] || [ "$high_count" -gt 0 ]; then
+            echo "❌ Security tests found critical or high severity issues"
+            echo "Critical: $critical_count, High: $high_count"
+            exit 1
+          else
+            echo "✅ No critical or high severity security issues found"
+          fi
+        else
+          echo "❌ Security test results file not found"
+          exit 1
+        fi
+
+    - name: Cleanup test application
+      if: always()
+      run: docker rm -f blacknet-test || true
+
+  # Deploy to Staging
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    needs: [build-and-push, database-migration-test, integration-test, security-test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    environment: staging
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Configure kubectl
+      uses: azure/k8s-set-context@v3
+      with:
+        method: kubeconfig
+        kubeconfig: ${{ secrets.STAGING_KUBE_CONFIG }}
+
+    - name: Deploy to staging
+      run: |
+        export ENVIRONMENT=staging
+        export DOCKER_TAG=${{ github.sha }}
+        export DOCKER_REGISTRY=${{ env.REGISTRY }}
+        export DOCKER_REPOSITORY=${{ env.IMAGE_NAME }}
+
+        chmod +x scripts/deploy.sh
+        ./scripts/deploy.sh --environment=staging --deployment-type=rolling
+
+    - name: Run post-deployment tests
+      run: |
+        sleep 60
+        curl -f https://staging.blacknet-v2.com/health || exit 1
+
+    - name: Send deployment notification
+      run: |
+        curl -X POST -H 'Content-type: application/json' \
+          --data '{"text":"🚀 BlackNET v2 deployed to STAGING successfully!"}' \
+          ${{ secrets.SLACK_WEBHOOK_URL }}
+
+  # Deploy to Production
+  deploy-production:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    needs: [build-and-push, database-migration-test, integration-test, security-test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment: production
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Configure kubectl
+      uses: azure/k8s-set-context@v3
+      with:
+        method: kubeconfig
+        kubeconfig: ${{ secrets.PRODUCTION_KUBE_CONFIG }}
+
+    - name: Deploy to production
+      run: |
+        export ENVIRONMENT=production
+        export DOCKER_TAG=${{ github.sha }}
+        export DOCKER_REGISTRY=${{ env.REGISTRY }}
+        export DOCKER_REPOSITORY=${{ env.IMAGE_NAME }}
+
+        chmod +x scripts/deploy.sh
+        ./scripts/deploy.sh --environment=production --deployment-type=blue-green
+
+    - name: Run production health checks
+      run: |
+        sleep 120
+        curl -f https://api.blacknet-v2.com/health || exit 1
+        curl -f https://app.blacknet-v2.com/health || exit 1
+
+    - name: Send production deployment notification
+      run: |
+        curl -X POST -H 'Content-type: application/json' \
+          --data '{"text":"🚀 BlackNET v2 deployed to PRODUCTION successfully! 🎉"}' \
+          ${{ secrets.SLACK_WEBHOOK_URL }}
+
+  # Rollback Job
+  rollback:
+    name: Rollback Deployment
+    runs-on: ubuntu-latest
+    needs: deploy-production
+    if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Configure kubectl
+      uses: azure/k8s-set-context@v3
+      with:
+        method: kubeconfig
+        kubeconfig: ${{ secrets.PRODUCTION_KUBE_CONFIG }}
+
+    - name: Rollback production deployment
+      run: |
+        export ENVIRONMENT=production
+
+        chmod +x scripts/rollback.sh
+        ./scripts/rollback.sh --environment=production --rollback-type=deployment
+
+    - name: Send rollback notification
+      run: |
+        curl -X POST -H 'Content-type: application/json' \
+          --data '{"text":"🔄 BlackNET v2 PRODUCTION deployment failed and was rolled back"}' \
+          ${{ secrets.SLACK_WEBHOOK_URL }}
+
+  # Post-Deployment Monitoring
+  monitoring:
+    name: Post-Deployment Monitoring
+    runs-on: ubuntu-latest
+    needs: [deploy-staging, deploy-production]
+    if: always()
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup monitoring
+      run: |
+        echo "Setting up post-deployment monitoring..."
+
+        # Create monitoring configuration
+        cat << EOF > monitoring-config.yaml
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: post-deployment-monitoring
+          namespace: monitoring
+        data:
+          deployment-id: "${{ github.run_id }}"
+          commit-sha: "${{ github.sha }}"
+          environment: "${{ github.ref_name }}"
+          timestamp: "$(date -Iseconds)"
+        EOF
+
+    - name: Upload monitoring configuration
+      uses: actions/upload-artifact@v3
+      with:
+        name: monitoring-config
+        path: monitoring-config.yaml
+
+  # Documentation Update
+  update-docs:
+    name: Update Documentation
+    runs-on: ubuntu-latest
+    needs: [deploy-production]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        token: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Update deployment documentation
+      run: |
+        # Update deployment history
+        echo "## Latest Deployment" >> docs/deployment-history.md
+        echo "- **Date:** $(date)" >> docs/deployment-history.md
+        echo "- **Commit:** ${{ github.sha }}" >> docs/deployment-history.md
+        echo "- **Environment:** Production" >> docs/deployment-history.md
+        echo "- **Status:** Successful" >> docs/deployment-history.md
+        echo "" >> docs/deployment-history.md
+
+    - name: Commit documentation updates
+      run: |
+        git config --local user.email "action@github.com"
+        git config --local user.name "GitHub Action"
+        git add docs/deployment-history.md
+        git commit -m "docs: update deployment history [skip ci]" || true
+        git push
+
+  # Final Status Report
+  status-report:
+    name: Pipeline Status Report
+    runs-on: ubuntu-latest
+    needs: [code-quality, dependency-scan, container-security, build-and-push, database-migration-test, integration-test, security-test, deploy-staging, deploy-production, monitoring]
+    if: always()
+
+    steps:
+    - name: Generate status report
+      run: |
+        echo "# BlackNET v2 CI/CD Pipeline Status Report" > pipeline-status.md
+        echo "" >> pipeline-status.md
+        echo "## Pipeline Information" >> pipeline-status.md
+        echo "- **Run ID:** ${{ github.run_id }}" >> pipeline-status.md
+        echo "- **Commit:** ${{ github.sha }}" >> pipeline-status.md
+        echo "- **Branch:** ${{ github.ref_name }}" >> pipeline-status.md
+        echo "- **Triggered by:** ${{ github.actor }}" >> pipeline-status.md
+        echo "- **Date:** $(date)" >> pipeline-status.md
+        echo "" >> pipeline-status.md
+        echo "## Job Status Summary" >> pipeline-status.md
+        echo "" >> pipeline-status.md
+
+        # Add job status information
+        echo "| Job | Status |" >> pipeline-status.md
+        echo "|-----|--------|" >> pipeline-status.md
+        echo "| Code Quality & Security | ${{ needs.code-quality.result }} |" >> pipeline-status.md
+        echo "| Dependency Scan | ${{ needs.dependency-scan.result }} |" >> pipeline-status.md
+        echo "| Container Security | ${{ needs.container-security.result }} |" >> pipeline-status.md
+        echo "| Build and Push | ${{ needs.build-and-push.result }} |" >> pipeline-status.md
+        echo "| Database Migration Test | ${{ needs.database-migration-test.result }} |" >> pipeline-status.md
+        echo "| Integration Test | ${{ needs.integration-test.result }} |" >> pipeline-status.md
+        echo "| Security Test | ${{ needs.security-test.result }} |" >> pipeline-status.md
+        echo "| Deploy Staging | ${{ needs.deploy-staging.result }} |" >> pipeline-status.md
+        echo "| Deploy Production | ${{ needs.deploy-production.result }} |" >> pipeline-status.md
+        echo "| Monitoring | ${{ needs.monitoring.result }} |" >> pipeline-status.md
+
+    - name: Upload status report
+      uses: actions/upload-artifact@v3
+      with:
+        name: pipeline-status-report
+        path: pipeline-status.md
+
+    - name: Send final notification
+      run: |
+        STATUS="SUCCESS"
+        if [[ "${{ needs.deploy-production.result }}" == "failure" ]]; then
+          STATUS="FAILED"
+        fi
+
+        curl -X POST -H 'Content-type: application/json' \
+          --data "{\"text\":\"📊 BlackNET v2 CI/CD Pipeline $STATUS - Run: ${{ github.run_id }}\"}" \
+          ${{ secrets.SLACK_WEBHOOK_URL }}
